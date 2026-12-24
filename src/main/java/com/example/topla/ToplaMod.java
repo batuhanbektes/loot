@@ -1,14 +1,17 @@
 package com.example.topla;
 
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
-import com.mojang.brigadier.context.CommandContext;
-import net.fabricmc.api.ModInitializer;
-import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.StringWidget;
+import net.minecraft.client.gui.screens.Screen;
+import org.lwjgl.glfw.GLFW;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
@@ -28,90 +31,146 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
-public class ToplaMod implements ModInitializer {
+public class ToplaMod implements ClientModInitializer {
 
 	// Çalışma durumu
-	private static boolean aktif = false;
-	private static UUID sahipUuid = null;
-	private static Identifier merkezBoyut = null;
-	private static Vec3 merkezNokta = null;
+	private static volatile boolean aktif = false;
+	private static volatile UUID sahipUuid = null;
+	private static volatile Identifier merkezBoyut = null;
+	private static volatile Vec3 merkezNokta = null;
 
 	// Ayarlar (varsayılan değerler)
-	private static int yaricap = 8;
-	private static int aralikTick = 10;
-	private static String hedefEsya = "Green Candy";
-	private static boolean tumEsyalar = false;
+	private static volatile int yaricap = 8;
+	private static volatile int aralikTick = 10;
+	private static volatile String hedefEsya = "Green Candy";
+	private static volatile boolean tumEsyalar = false;
 
 	// Sayaçlar
 	private static int sayacTick = 0;
 	private static int ekBekleme = 0;
 
 	@Override
-	public void onInitialize() {
-		CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
-			dispatcher.register(Commands.literal("topla")
-				.then(Commands.literal("baslat").executes(ctx -> {
-					ServerPlayer oyuncu = ctx.getSource().getPlayerOrException();
-					aktif = true;
-					sahipUuid = oyuncu.getUUID();
-					merkezBoyut = oyuncu.level().dimension().identifier();
-					merkezNokta = oyuncu.position();
-					sayacTick = 0;
-					ekBekleme = 0;
-					return mesaj(ctx, "Başlatıldı. " + durumOzeti());
-				}))
-				.then(Commands.literal("durdur").executes(ctx -> {
-					aktif = false;
-					return mesaj(ctx, "Durduruldu.");
-				}))
-				.then(Commands.literal("durum").executes(ctx -> mesaj(ctx, durumOzeti())))
-				.then(Commands.literal("yaricap")
-					.then(Commands.argument("deger", IntegerArgumentType.integer(1, 32))
-						.executes(ctx -> {
-							yaricap = IntegerArgumentType.getInteger(ctx, "deger");
-							return mesaj(ctx, "Yarıçap: " + yaricap);
-						})))
-				.then(Commands.literal("aralik")
-					.then(Commands.argument("tick", IntegerArgumentType.integer(1, 200))
-						.executes(ctx -> {
-							aralikTick = IntegerArgumentType.getInteger(ctx, "tick");
-							return mesaj(ctx, "Aralık: " + aralikTick + " tick");
-						})))
-				.then(Commands.literal("hedef")
-					.then(Commands.argument("esya", StringArgumentType.greedyString())
-						.executes(ctx -> {
-							hedefEsya = StringArgumentType.getString(ctx, "esya").trim();
-							tumEsyalar = false;
-							return mesaj(ctx, "Hedef: " + hedefEsya);
-						})))
-				.then(Commands.literal("hepsi").executes(ctx -> {
-					tumEsyalar = true;
-					return mesaj(ctx, "Hedef: tüm eşyalar.");
-				}))
-			)
-		);
+	public void onInitializeClient() {
+		KeyMapping.Category kategori = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("topla", "ana"));
+		KeyMapping menuTusu = KeyMappingHelper.registerKeyMapping(
+			new KeyMapping("key.topla.menu", GLFW.GLFW_KEY_K, kategori));
+		KeyMapping acKapaTusu = KeyMappingHelper.registerKeyMapping(
+			new KeyMapping("key.topla.ackapa", GLFW.GLFW_KEY_J, kategori));
+
+		ClientTickEvents.END_CLIENT_TICK.register(client -> {
+			while (menuTusu.consumeClick()) {
+				client.gui.setScreen(new AyarEkrani());
+			}
+			while (acKapaTusu.consumeClick()) {
+				acKapa(client);
+			}
+		});
 
 		ServerTickEvents.END_SERVER_TICK.register(this::sunucuTick);
 
-		// Dünyadan çıkınca toplamayı kapat, başka dünyaya taşınmasın
+		// Dünyadan çıkınca toplamayı kapat
 		ServerLifecycleEvents.SERVER_STOPPED.register(server -> aktif = false);
 	}
 
-	private static int mesaj(CommandContext<CommandSourceStack> ctx, String metin) {
-		ctx.getSource().sendSystemMessage(Component.literal("[Topla] " + metin));
-		return 1;
+	// Toplamayı bulunduğun noktayı merkez alarak başlatır veya durdurur
+	private static void acKapa(Minecraft client) {
+		if (client.player == null) {
+			return;
+		}
+		MinecraftServer server = client.getSingleplayerServer();
+		if (server == null) {
+			bildir(client, "Yalnızca kendi dünyanda çalışır.");
+			return;
+		}
+		if (aktif) {
+			aktif = false;
+			bildir(client, "Durduruldu.");
+			return;
+		}
+		UUID kimlik = client.player.getUUID();
+		server.execute(() -> {
+			ServerPlayer oyuncu = server.getPlayerList().getPlayer(kimlik);
+			if (oyuncu == null) {
+				return;
+			}
+			sahipUuid = kimlik;
+			merkezBoyut = oyuncu.level().dimension().identifier();
+			merkezNokta = oyuncu.position();
+			sayacTick = 0;
+			ekBekleme = 0;
+			aktif = true;
+		});
+		bildir(client, "Başlatıldı. Hedef: " + (tumEsyalar ? "hepsi" : hedefEsya));
 	}
 
-	private static String durumOzeti() {
-		String merkez = merkezNokta == null
-			? "yok"
-			: String.format(Locale.ROOT, "%.1f, %.1f, %.1f (%s)",
-				merkezNokta.x, merkezNokta.y, merkezNokta.z, merkezBoyut);
-		return "Durum: " + (aktif ? "AKTİF" : "PASİF")
-			+ " | Merkez: " + merkez
-			+ " | Yarıçap: " + yaricap
-			+ " | Aralık: " + aralikTick
-			+ " | Hedef: " + (tumEsyalar ? "hepsi" : hedefEsya);
+	private static void bildir(Minecraft client, String metin) {
+		client.player.sendSystemMessage(Component.literal("[Topla] " + metin));
+	}
+
+	// Ayar ekranı
+	private static class AyarEkrani extends Screen {
+		private EditBox yaricapKutusu;
+		private EditBox aralikKutusu;
+		private EditBox hedefKutusu;
+		private boolean hepsi = tumEsyalar;
+
+		AyarEkrani() {
+			super(Component.literal("Topla Ayarları"));
+		}
+
+		@Override
+		protected void init() {
+			int x = width / 2 - 100;
+			int y = height / 2 - 90;
+			addRenderableWidget(new StringWidget(x, y, 200, 12, title, font));
+			yaricapKutusu = kutu(x, y + 18, "Yarıçap (1-32)", String.valueOf(yaricap));
+			aralikKutusu = kutu(x, y + 50, "Aralık, tick (1-200)", String.valueOf(aralikTick));
+			hedefKutusu = kutu(x, y + 82, "Hedef eşya", hedefEsya);
+			addRenderableWidget(Button.builder(hepsiYazisi(), b -> {
+				hepsi = !hepsi;
+				b.setMessage(hepsiYazisi());
+			}).bounds(x, y + 118, 200, 20).build());
+			addRenderableWidget(Button.builder(Component.literal(aktif ? "Kaydet ve durdur" : "Kaydet ve başlat"), b -> {
+				kaydet();
+				acKapa(minecraft);
+				onClose();
+			}).bounds(x, y + 142, 200, 20).build());
+			addRenderableWidget(Button.builder(Component.literal("Kaydet"), b -> {
+				kaydet();
+				onClose();
+			}).bounds(x, y + 166, 200, 20).build());
+		}
+
+		private EditBox kutu(int x, int y, String etiket, String deger) {
+			addRenderableWidget(new StringWidget(x, y, 200, 10, Component.literal(etiket), font));
+			EditBox kutu = new EditBox(font, x, y + 11, 200, 18, Component.literal(etiket));
+			kutu.setMaxLength(64);
+			kutu.setValue(deger);
+			return addRenderableWidget(kutu);
+		}
+
+		private Component hepsiYazisi() {
+			return Component.literal("Tüm eşyalar: " + (hepsi ? "AÇIK" : "KAPALI"));
+		}
+
+		private void kaydet() {
+			yaricap = sayi(yaricapKutusu, yaricap, 32);
+			aralikTick = sayi(aralikKutusu, aralikTick, 200);
+			String hedef = hedefKutusu.getValue().trim();
+			if (!hedef.isEmpty()) {
+				hedefEsya = hedef;
+			}
+			tumEsyalar = hepsi;
+		}
+
+		// Geçersiz girişte eski değeri korur, sınır dışını kırpar
+		private static int sayi(EditBox kutu, int eski, int enFazla) {
+			try {
+				return Math.clamp(Integer.parseInt(kutu.getValue().trim()), 1, enFazla);
+			} catch (NumberFormatException hata) {
+				return eski;
+			}
+		}
 	}
 
 	private void sunucuTick(MinecraftServer server) {
