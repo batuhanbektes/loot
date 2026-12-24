@@ -1,0 +1,22 @@
+{
+	"schemaVersion": 1,
+	"id": "topla",
+	"version": "${version}",
+	"name": "Topla",
+	"description": "LAN dünyasında belirlenen alandaki eşyaları insan davranışına benzer şekilde envantere toplar.",
+	"authors": [
+		"Batuhan"
+	],
+	"license": "MIT",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"com.example.topla.ToplaMod"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.19.3",
+		"minecraft": ">=26.2",
+		"fabric-api": ">=0.156.0+26.2"
+	}
+}
